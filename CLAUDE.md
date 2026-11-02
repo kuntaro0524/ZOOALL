@@ -18,3 +18,7 @@ zoo-hubは、隣接clone、site/environment固有の既知の場所、または�
 ZOO固有の詳細は`START_HERE.md`、`AGENTS.md`、`docs/development/WORKFLOW.md`、handoverを
 読みます。重要なdecision、中断、完了判定はzoo-hubのwork-item systemに記録し、unrelatedな
 変更・未追跡ファイル・実機状態を無断で変更、削除、commitしません。
+
+## コミット前の設定（2026-11-03追加）
+
+- コミットする前に、このrepositoryで `git config core.hooksPath .githooks` を実行する（設定済みなら不要）。`.githooks/commit-msg` がコミットメッセージからClaudeの署名行（`Co-Authored-By: Claude…`、`Claude-Session:`、`Generated with Claude Code`）を取り除く。経緯はhirata-hubの `projects/claude-features.md`。
