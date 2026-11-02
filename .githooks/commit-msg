@@ -1,0 +1,8 @@
+#!/bin/sh
+# コミットメッセージからClaudeの署名行を取り除く。
+msg="$1"
+tmp="$msg.tmp"
+grep -v -i -E '^Co-Authored-By:.*(claude|anthropic)|^Claude-Session:|Generated with \[?Claude Code|claude\.ai/code/session' "$msg" > "$tmp"
+# 末尾の空行を取り除く
+awk 'NF{for(;n>0;n--)print "";print;next}{n++}' "$tmp" > "$msg"
+rm -f "$tmp"
