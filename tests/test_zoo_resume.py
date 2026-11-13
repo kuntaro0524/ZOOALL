@@ -107,14 +107,33 @@ def test_db_of_another_csv_is_not_used(tmp_path):
     assert zr.plan_resume(csv) is None
 
 
-def test_newest_matching_db_is_used(tmp_path):
+def test_two_matching_dbs_stop(tmp_path):
     csv = make_csv(tmp_path, "a.csv", [("P1", 1)])
     now = time.time()
     make_db(tmp_path / "zoo_old.db", [("P1", 1, 0, 1, 1)], mtime=now - 1000)     # 前の完走した回
     make_db(tmp_path / "zoo_new.db", [("P1", 1, 0, 0, 0)], mtime=now)           # 落ちた回
-    plan = zr.plan_resume(csv)
-    assert plan["db"].endswith("zoo_new.db")
-    assert plan["finished"] is False
+    with pytest.raises(zr.AmbiguousResumeDB) as e:
+        zr.plan_resume(csv)
+    message = str(e.value)
+    assert "zoo_old.db" in message and "zoo_new.db" in message
+    assert "1/1" in message and "0/1" in message
+
+
+def test_ambiguous_dbs_are_not_modified(tmp_path):
+    csv = make_csv(tmp_path, "a.csv", [("P1", 1)])
+    db1 = make_db(tmp_path / "zoo_1.db", [("P1", 1, 0, 9999, 0)])
+    db2 = make_db(tmp_path / "zoo_2.db", [("P1", 1, 0, 9004, 0)])
+    with pytest.raises(zr.AmbiguousResumeDB):
+        zr.plan_resume(csv)
+    assert [r["isDone"] for r in zr.read_status(db1)] == [9999]
+    assert [r["isDone"] for r in zr.read_status(db2)] == [9004]
+
+
+def test_db_of_another_csv_does_not_make_ambiguous(tmp_path):
+    csv = make_csv(tmp_path, "a.csv", [("P1", 1)])
+    make_db(tmp_path / "zoo_1.db", [("P1", 1, 0, 0, 0)])
+    make_db(tmp_path / "zoo_2.db", [("Q1", 1, 0, 0, 0)])   # 同じ root_dir にある別CSVのDB
+    assert zr.plan_resume(csv)["db"].endswith("zoo_1.db")
 
 
 def test_unreadable_db_is_ignored(tmp_path):

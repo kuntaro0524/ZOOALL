@@ -91,11 +91,22 @@ if __name__ == "__main__":
     # Resume plan: only reads/updates the previous zoo_*.db files. No hardware access.
     resume_plans = {}
     if cmd_args.resume:
-        for meas_info in puck_dict:
-            csv_file = meas_info['meas_file']
-            if csv_file.endswith("csv"):
-                resume_plans[csv_file] = ZooResume.plan_resume(csv_file)
-                print(ZooResume.describe(csv_file, resume_plans[csv_file]))
+        resume_csvs = [m['meas_file'] for m in puck_dict if m['meas_file'].endswith("csv")]
+        # Check all CSVs before any DB is modified: stop if the previous DB is ambiguous.
+        ambiguous = []
+        for csv_file in resume_csvs:
+            try:
+                ZooResume.find_resume_db(csv_file)
+            except ZooResume.AmbiguousResumeDB as e:
+                ambiguous.append(str(e))
+        if ambiguous:
+            for message in ambiguous:
+                logger.error(message)
+                print("ERROR: %s" % message)
+            sys.exit(2)
+        for csv_file in resume_csvs:
+            resume_plans[csv_file] = ZooResume.plan_resume(csv_file)
+            print(ZooResume.describe(csv_file, resume_plans[csv_file]))
 
     # Puck exchanger preparation
     pe = PuckExchanger.PuckExchanger(zoo)

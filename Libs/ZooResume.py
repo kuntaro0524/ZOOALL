@@ -1,7 +1,8 @@
 """PEの測定が途中で止まったとき、前回のDB（zoo_*.db）から続きを決める（ZOO45XU-006）。
 
 DBはCSVごとに root_dir/zoo_<日時>.db として作られる。ファイル名からCSVは分からないので、
-同じ root_dir にある zoo_*.db のうち、puckid の集合がCSVと一致する最新のものを前回のDBとみなす。
+同じ root_dir にある zoo_*.db のうち、puckid の集合がCSVと一致するものを前回のDBとみなす。
+一致するDBが2つ以上あるときは、どれが前回か分からないので自動では選ばず、AmbiguousResumeDB で止める。
 装置には触れない。DBの読み書きだけを行う。
 """
 import glob
@@ -42,16 +43,35 @@ def _is_remaining(row):
     return row["isSkip"] != 1 and row["isDone"] < 1 and row["isDS"] == 0
 
 
+class AmbiguousResumeDB(Exception):
+    """CSVに一致する前回のDBの候補が2つ以上ある。"""
+
+
+def _count_done(status):
+    return sum(1 for r in status if r["isSkip"] == 1 or r["isDone"] >= 1)
+
+
 def find_resume_db(csv_path):
+    """CSVに一致する前回のDBを返す。無ければ None。候補が2つ以上なら AmbiguousResumeDB。
+    DBは読むだけで書き換えない。"""
     pucks = set(csv_pucks(csv_path))
     candidates = glob.glob(os.path.join(root_dir_from_csv(csv_path), "zoo_*.db"))
-    for db in sorted(candidates, key=os.path.getmtime, reverse=True):
+    matched = []
+    for db in sorted(candidates):
         try:
             status = read_status(db)
         except sqlite3.Error:
             continue
         if status and {r["puckid"] for r in status} == pucks:
-            return db
+            matched.append((db, status))
+    if len(matched) >= 2:
+        lines = ["%s: 前回のDBの候補が%d個あります。どれが前回か分からないので止めます。" % (csv_path, len(matched))]
+        for db, status in matched:
+            lines.append("  %s  %d/%d pin済み" % (db, _count_done(status), len(status)))
+        lines.append("使わないDBを別の場所に移してから、もう一度 --resume してください。")
+        raise AmbiguousResumeDB("\n".join(lines))
+    if matched:
+        return matched[0][0]
     return None
 
 
@@ -77,7 +97,7 @@ def plan_resume(csv_path):
     status = read_status(db)
     remaining = [r for r in status if _is_remaining(r)]
     planned = list(dict.fromkeys(r["puckid"] for r in remaining))
-    done = sum(1 for r in status if r["isSkip"] == 1 or r["isDone"] >= 1)
+    done = _count_done(status)
     return {"db": db, "finished": len(remaining) == 0, "planned": planned,
             "reset": reset, "done": done, "total": len(status)}
 
