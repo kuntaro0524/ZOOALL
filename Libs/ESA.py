@@ -159,22 +159,33 @@ class ESA:
         con.commit()
 
     def updateValueAt(self, o_index, paramname, value):
+        con = None
         try:
             self.logger.debug("updating...")
             con = sqlite3.connect(self.dbname)
-            con.row_factory = sqlite3.Row
             cur = con.cursor()
-            condition = "where o_index=%d" % o_index
-            command = "update ESA set %s = %s %s" % (paramname, value, condition)
-            self.logger.info(f"command={command}")
-            self.logger.debug("update-:%s" % command)
-            cur.execute(command)
+            if paramname == "meas_record":
+                columns = {row[1] for row in cur.execute("PRAGMA table_info(ESA)")}
+                if "meas_record" not in columns:
+                    cur.execute("ALTER TABLE ESA ADD COLUMN meas_record TEXT DEFAULT ''")
+                    self.logger.info("Added meas_record column to existing ESA table")
+                    columns.add("meas_record")
+            else:
+                columns = {row[1] for row in cur.execute("PRAGMA table_info(ESA)")}
+            if paramname not in columns:
+                raise ValueError(f"Unknown ESA column: {paramname}")
+            self.logger.info("Updating ESA %s at o_index=%d", paramname, o_index)
+            cur.execute(f"UPDATE ESA SET {paramname} = ? WHERE o_index = ?", (value, o_index))
             con.commit()
-        except:
-            # Exception error を表示
-            self.logger.error("Error in ESA.updateValueAt: %s" % sys.exc_info()[0])
+        except Exception:
+            if con is not None:
+                con.rollback()
+            self.logger.exception("Error in ESA.updateValueAt: column=%s o_index=%s", paramname, o_index)
             print("Something wrong in 'ESA.updateValueAt'")
             return False
+        finally:
+            if con is not None:
+                con.close()
         self.logger.debug("Update SUCCESS")
         return True
 
@@ -380,6 +391,11 @@ class ESA:
                 print("Removing the existing ESA")
                 self.cur.execute("drop table ESA")
             else:
+                columns = {row[1] for row in self.cur.execute("PRAGMA table_info(ESA)")}
+                if "meas_record" not in columns:
+                    self.cur.execute("ALTER TABLE ESA ADD COLUMN meas_record TEXT DEFAULT ''")
+                    self.db.commit()
+                    self.logger.info("Added meas_record column to existing ESA table")
                 print("Nothings done")
                 return
 
@@ -453,7 +469,8 @@ class ESA:
         log_mount str,
         hel_cry_size float,
         flux float,
-        phs_per_deg float
+        phs_per_deg float,
+        meas_record TEXT DEFAULT ''
         )""")
 
         # 2019/10/25 ln2_flag, cover_scan_flag, zoomcap_flag were added.
@@ -462,14 +479,7 @@ class ESA:
             db_list = self.makeDBlist(condition_list)
             for cond in db_list:
                 self.cur.execute(
-                    'INSERT INTO ESA VALUES (\
-                        ?,?,?,?,?,?,?,?,?,?,\
-                        ?,?,?,?,?,?,?,?,?,?,\
-                        ?,?,?,?,?,?,?,?,?,?,\
-                        ?,?,?,?,?,?,?,?,?,?,\
-                        ?,?,?,?,?,?,?,?,?,?,\
-                        ?,?,?,?,?,?,?,?,?,?,\
-                        ?,?,?,?,?,?);', cond)
+                    'INSERT INTO ESA VALUES (' + ','.join('?' for _ in cond) + ')', cond)
                 self.db.commit()
             self.db.close()
 
@@ -543,6 +553,7 @@ class ESA:
             c.append(0.0)  # hel_cry_size
             c.append(0.0)  # flux
             c.append(0.0)  # phs_per_deg
+            c.append("")  # meas_record
 
             return_list.append(c)
 
