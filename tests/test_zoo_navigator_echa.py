@@ -62,6 +62,10 @@ def _install_stub_modules():
             UNKNOWN_MODE = _ECItem(8001)
             SUCCESS = _ECItem(1)
 
+            @classmethod
+            def getMessage(cls, code):
+                return {1: "Success", 8001: "Unknown measurement mode"}.get(code, "Unknown error")
+
         err_mod.ErrorCode = ErrorCode
         sys.modules["ErrorCode"] = err_mod
 
@@ -108,7 +112,10 @@ def test_updateDBinfo_echa_isDone_calls_setDone(zn):
 
     zn.updateDBinfo(cond, "isDone", 1)
 
-    assert calls == [("setDone", 17, 310, 1)]
+    assert calls == [
+        ("setDone", 17, 310, 1),
+        ("postResult", 310, {"data": [{"meas_record": "Success"}]}),
+    ]
 
 
 def test_updateDBinfo_echa_result_posts_json(zn):
