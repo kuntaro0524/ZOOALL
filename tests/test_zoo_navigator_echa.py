@@ -256,8 +256,8 @@ def test_run_single_dc_loop_uses_dose_list_and_dist_fallback(zn):
         def doDataCollection(self, schedule):
             calls.append(schedule)
 
-        def waitTillReady(self):
-            pass
+        def getMeasurementStatus(self):
+            return "ready"
 
     zn.lm = DummyLM()
     zn.zoo = DummyZoo()
@@ -302,8 +302,8 @@ def test_run_single_dc_loop_uses_dist_list_when_present(zn):
         def doDataCollection(self, schedule):
             calls.append(schedule)
 
-        def waitTillReady(self):
-            pass
+        def getMeasurementStatus(self):
+            return "ready"
 
     zn.lm = DummyLM()
     zn.zoo = DummyZoo()
