@@ -505,6 +505,8 @@ class ZooNavigator():
         # isSkip が立っている場合にはTrueを返す
 
     def updateDBinfo(self, cond, param_name, param_value):
+        if param_name == "meas_record" and isinstance(param_value, int):
+            param_value = ErrorCode.getMessage(param_value)
         # ECHAを利用している場合
         if self.isECHA == True:
             zoo_samplepin_id = cond['zoo_samplepin_id']
@@ -523,7 +525,11 @@ class ZooNavigator():
                 self.echa_esa.postResult(zoo_samplepin_id, param_json)
         # ZOODBを利用している場合
         else:
-            self.esa.updateValueAt(cond['o_index'], param_name, param_value)
+            if not self.esa.updateValueAt(cond['o_index'], param_name, param_value):
+                return
+
+        if param_name == "isDone" and param_value != 0:
+            self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(param_value))
 
     # 時間の記録をする
     # event_name: "meas_start", "meas_end", "mount_start", "mount_end", 
