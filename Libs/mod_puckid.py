@@ -1,5 +1,4 @@
 import sqlite3, csv, os, sys, copy
-import MyException
 import re
 
 import ESA
@@ -17,7 +16,7 @@ if __name__ == "__main__":
         puckid = p['puckid']
         print(oindex, puckid)
         if puckid.rfind("-") != -1:
-            new_id = "'%s'"%puckid.replace("-","")
+            new_id = puckid.replace("-", "")
             #print new_id
             esa.updateValueAt(oindex, "puckid", new_id)
 

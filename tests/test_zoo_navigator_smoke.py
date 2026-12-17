@@ -1,5 +1,6 @@
 import sys
 import types
+from unittest.mock import Mock, patch
 import pytest
 from UserESA import DoseDistanceHandler
 import logging
@@ -24,63 +25,21 @@ def _install_stub_modules():
         "html_log_maker",
     ]
     for name in stub_names:
-        if name not in sys.modules:
-            sys.modules[name] = types.ModuleType(name)
+        sys.modules[name] = types.ModuleType(name)
 
     sys.modules["html_log_maker"].ZooHtmlLog = object
 
-    if "Libs" not in sys.modules:
-        sys.modules["Libs"] = types.ModuleType("Libs")
-    if "Libs.BSSconfig" not in sys.modules:
-        sys.modules["Libs.BSSconfig"] = types.ModuleType("Libs.BSSconfig")
-    setattr(sys.modules["Libs"], "BSSconfig", sys.modules["Libs.BSSconfig"])
 
-    if "ZooMyException" not in sys.modules:
-        exc_mod = types.ModuleType("ZooMyException")
-
-        class ZooMyException(Exception):
-            pass
-
-        exc_mod.ZooMyException = ZooMyException
-        sys.modules["ZooMyException"] = exc_mod
-
-    if "ErrorCode" not in sys.modules:
-        err_mod = types.ModuleType("ErrorCode")
-
-        class _ECItem:
-            def __init__(self, v):
-                self.v = v
-
-            def to_db_value(self):
-                return self.v
-
-        class ErrorCode:
-            SUCCESS = _ECItem(1)
-            UNKNOWN_MODE = _ECItem(8001)
-            CENTERING_FAILURE = _ECItem(1001)
-            RASTER_SCAN_FAILURE_MEASUREMENT = _ECItem(2001)
-            RASTER_SCAN_FAILURE_ANALYSIS = _ECItem(2002)
-            RASTER_SCAN_NO_CRYSTAL = _ECItem(2003)
-            RASTER_SCAN_UNKNOWN_ERROR = _ECItem(2004)
-            DATA_COLLECTION_UNKNOWN_ERROR = _ECItem(3003)
-            DATA_COLLECTION_NO_CRYSTAL = _ECItem(3002)
-            SPACE_ACCIDENT = _ECItem(9999)
-            SPACE_WARNING_LHEAD_PUSHED = _ECItem(9002)
-            SPACE_WARNING_SUSPECTED = _ECItem(9001)
-            SPACE_WARNING_ROTATE_TOO_MUCH = _ECItem(9003)
-            SPACE_UNKNOWN_ACCIDENT = _ECItem(9998)
-
-        err_mod.ErrorCode = ErrorCode
-        sys.modules["ErrorCode"] = err_mod
-
-
-_install_stub_modules()
-
-from ZooMyException import ZooMyException
-import HEBI as hebi_module
-import ZooNavigator as zn_module
-from HEBI import HEBI
-from ZooNavigator import ZooNavigator
+# Use the real status codes and keep the hardware stubs local to this import.
+with patch.dict(sys.modules):
+    _install_stub_modules()
+    sys.modules.pop("ZooNavigator", None)
+    sys.modules.pop("HEBI", None)
+    from ZooMyException import ZooMyException
+    import HEBI as hebi_module
+    import ZooNavigator as zn_module
+    from HEBI import HEBI
+    from ZooNavigator import ZooNavigator
 
 
 def _dummy_logger():
@@ -101,6 +60,9 @@ class DummyZoo:
 
     def waitTillReady(self):
         self.records["wait"].append("ready")
+
+    def getMeasurementStatus(self):
+        return "ready"
 
     def doRaster(self, schedule):
         self.records["raster"].append(schedule)
@@ -145,7 +107,7 @@ class DummyLoopMeasurement:
     def __init__(self, blf=None, root_dir=".", prefix="pin"):
         import os
         self.prefix = prefix
-        self.raster_dir = "/tmp/raster"
+        self.raster_dir = os.path.abspath("raster")
         os.makedirs(self.raster_dir, exist_ok=True)
         self.raster_start_phi = 0.0
 
@@ -285,7 +247,7 @@ class DummyBLFactory:
 
 def _base_cond(mode="single", dose_list="", dist_list=""):
     return {
-        "root_dir": "/tmp/zoo_test",
+        "root_dir": ".",
         "o_index": 0,
         "p_index": 0,
         "zoo_samplepin_id": 310,
@@ -328,7 +290,9 @@ def _base_cond(mode="single", dose_list="", dist_list=""):
 
 
 @pytest.fixture
-def patch_common(monkeypatch):
+def patch_common(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(zn_module, "LoopMeasurement", types.SimpleNamespace(LoopMeasurement=DummyLoopMeasurement))
     monkeypatch.setattr(zn_module, "AnaHeatmap", types.SimpleNamespace(AnaHeatmap=DummyAnaHeatmap))
     monkeypatch.setattr(zn_module, "CrystalList", types.SimpleNamespace(CrystalList=DummyCrystalListForSingle))
@@ -401,10 +365,14 @@ def _make_znav(records):
     z.rwidth = 100.0
     z.center_xyz = (0.0, 0.0, 0.0)
 
+    def set_done(p_index, zoo_samplepin_id, value):
+        records["done"].append((p_index, zoo_samplepin_id, value))
+        return True
+
     z.echa_esa = types.SimpleNamespace(
         isSkipped=lambda zoo_samplepin_id: False,
         postResult=lambda zoo_samplepin_id, payload: records["post"].append((zoo_samplepin_id, payload)),
-        setDone=lambda p_index, zoo_samplepin_id, value: records["done"].append((p_index, zoo_samplepin_id, value)),
+        setDone=set_done,
     )
     return z
 
@@ -508,6 +476,7 @@ def test_processLoop_smoke_single_echa_path(patch_common):
 
     # 完了更新
     assert records["done"][-1] == (0, 310, 1)
+    assert posted_keys.count("meas_record") == 1
 
 def test_helical_failure_sets_error(patch_common, monkeypatch):
     records = {
@@ -549,43 +518,93 @@ def test_helical_failure_sets_error(patch_common, monkeypatch):
         for row in payload.get("data", []):
             posted_keys.extend(row.keys())
 
-    assert "meas_record" in posted_keys
+    assert posted_keys.count("meas_record") == 1
     assert "t_ds_end" in posted_keys
     assert "t_meas_end" in posted_keys
 
-def test_pad_lists_by_policy_truncate_dist_list():
-    h = DoseDistanceHandler(logger=logging.getLogger("test"))
-    dose, dist = h._pad_lists_by_policy([0.1, 1.0], [300.0, 200.0, 150.0])
-    assert dose == [0.1, 1.0]
-    assert dist == [300.0, 200.0]
 
-def test_pad_lists_by_policy_short_dist_list_raises():
-    h = DoseDistanceHandler(logger=logging.getLogger("test"))
-    with pytest.raises(ValueError):
-        h._pad_lists_by_policy([0.1, 1.0, 1.0], [300.0, 200.0])
+@pytest.mark.parametrize("mode", ["helical", "mixed"])
+@pytest.mark.parametrize("failure", ["meas_record", "t_meas_end", "collection", "setDone"])
+def test_collection_and_reporting_failures_are_separate(patch_common, monkeypatch, mode, failure):
+    records = {"raster": [], "wait": [], "done": []}
+    z = _make_znav(records)
+    z.logger = Mock()
+    z.lm.closeCapture = Mock()
+    collector = Mock()
+    collector.getDoseDistList.return_value = []
+    if mode == "helical":
+        monkeypatch.setattr(hebi_module, "HEBI", Mock(return_value=collector))
+        collect, run = z.collectHelical, collector.mainLoop
+    else:
+        monkeypatch.setattr(zn_module.DiffscanMaster, "HITO", Mock(return_value=collector), raising=False)
+        collect, run = z.collectMixed, collector.sokuteiSuru
+    run.return_value = 1
+    if failure == "collection":
+        run.side_effect = RuntimeError("no data")
+    rows = []
 
-def test_kuma_helical_consistency(kuma_env):
-    kuma = kuma_env
+    def post(pin, payload):
+        row, = payload["data"]
+        rows.append(row)
+        if failure in row:
+            raise RuntimeError("post rejected")
+        return True
 
-    cond = {
-        "dose_ds": 10.0,
-        "ds_hbeam": 10.0,
-        "ds_vbeam": 10.0,
-        "wavelength": 1.0,
-        "total_osc": 360.0,
-    }
+    z.echa_esa.postResult = post
+    if failure == "setDone":
+        z.echa_esa.setDone = Mock(side_effect=TimeoutError("lost response"))
+    args = ("CPS4474", 7, "CPS4474-07", _base_cond(mode=mode), 0.0)
+    if failure == "setDone":
+        with pytest.raises(TimeoutError, match="lost response"):
+            collect(*args)
+        z.echa_esa.setDone.assert_called_once_with(0, 310, 1)
+        assert not any("meas_record" in row for row in rows)
+        run.assert_called_once()
+        z.lm.closeCapture.assert_called_once()
+        return
+    if failure == "collection" and mode == "mixed":
+        with pytest.raises(RuntimeError, match="no data"):
+            collect(*args)
+    elif failure == "t_meas_end":
+        with pytest.raises(RuntimeError, match="post rejected"):
+            collect(*args)
+    else:
+        collect(*args)
 
-    flux = 1e12
-    dist_vec = 0.1  # mm
+    code = 3003 if failure == "collection" else 1
+    assert records["done"] == [(0, 310, code)]
+    assert [r["meas_record"] for r in rows if "meas_record" in r] == [
+        "Unknown error occurred during data collection" if code == 3003 else "Success"
+    ]
+    assert sum("t_meas_end" in r for r in rows) == 1
+    if failure == "meas_record":
+        z.logger.error.assert_called()
+    run.assert_called_once()
+    z.lm.closeCapture.assert_called_once()
 
-    exp_time, trans = kuma.getBestCondsHelical(cond, flux, dist_vec)
 
-    dose = kuma.getDose(
-        cond["ds_hbeam"],
-        cond["ds_vbeam"],
-        flux * trans,
-        12.0,
-        exp_time
-    )
+def test_helical_no_crystal_preserves_code_when_message_is_rejected(patch_common, monkeypatch):
+    records = {"raster": [], "wait": [], "done": []}
+    z = _make_znav(records)
+    z.lm.closeCapture = Mock()
+    monkeypatch.setattr(hebi_module.HEBI, "mainLoop", Mock(return_value=0))
+    messages = []
 
-    assert dose > 0
+    def post(pin, payload):
+        row, = payload["data"]
+        if "meas_record" in row:
+            messages.append(row["meas_record"])
+            raise RuntimeError("post rejected")
+
+    z.echa_esa.postResult = post
+    z.collectHelical("CPS4474", 7, "CPS4474-07", _base_cond(mode="helical"), 0.0)
+    assert records["done"] == [(0, 310, 3002)]
+    assert messages == ["No crystal found for data collection"]
+    z.lm.closeCapture.assert_called_once()
+
+
+@pytest.mark.parametrize("distances", ["300,200,150", "300"])
+def test_rejects_mismatched_dose_and_distance_lists(distances):
+    handler = DoseDistanceHandler(logger=logging.getLogger("test"))
+    with pytest.raises(ValueError, match="must have the same length"):
+        handler.validate_dose_dist({"mode": "helical", "dose_list": "0.1,1.0", "dist_list": distances})

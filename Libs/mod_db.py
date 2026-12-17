@@ -1,5 +1,4 @@
 import sqlite3, csv, os, sys, copy
-import MyException
 import re
 
 import ESA
@@ -18,7 +17,7 @@ if __name__ == "__main__":
 
         if p['isDone'] == 0:
             print(oindex, p['puckid'],p['pinid'],p['mode'])
-            esa.updateValueAt(oindex,"mode", "'helical'")
+            esa.updateValueAt(oindex,"mode", "helical")
 
     ppp = esa.getDict()
     print("AFTER")

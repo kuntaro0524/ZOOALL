@@ -504,25 +504,38 @@ class ZooNavigator():
         # isSkip が立っている場合にはTrueを返す
 
     def updateDBinfo(self, cond, param_name, param_value):
-        # ECHAを利用している場合
-        if self.isECHA == True:
-            zoo_samplepin_id = cond['zoo_samplepin_id']
-            # param_name="isDone"の場合には zoo_samplepin を更新する必要がある
-            if param_name == "isDone":
-                p_index = cond['p_index']
-                self.echa_esa.setDone(p_index, zoo_samplepin_id, param_value)
-            else:
-                # JSON
-                param_json = {
-                    "data": [{
-                        param_name: param_value
-                    }]
-                }
-                self.logger.info(f"param_json: {param_json}")
-                self.echa_esa.postResult(zoo_samplepin_id, param_json)
-        # ZOODBを利用している場合
+        if param_name == "meas_record" and isinstance(param_value, int):
+            param_value = ErrorCode.getMessage(param_value)
+        if self.isECHA:
+            pin = cond["zoo_samplepin_id"]
+            if param_name != "isDone":
+                payload = {"data": [{param_name: param_value}]}
+                self.logger.info(f"param_json: {payload}")
+                return self.echa_esa.postResult(pin, payload)
+            updated = self.echa_esa.setDone(cond["p_index"], pin, param_value)
         else:
-            self.esa.updateValueAt(cond['o_index'], param_name, param_value)
+            pin = cond["o_index"]
+            updated = self.esa.updateValueAt(pin, param_name, param_value)
+
+        if param_name != "isDone" or param_value == 0:
+            return updated
+        if not updated:
+            self.logger.error("Could not confirm isDone=%s for pin=%s. "
+                              "Check the pin before repeating data collection.", param_value, pin)
+            return False
+
+        # 完了コードは確定済み。説明文の送信失敗で測定結果を上書きしない。
+        message = ErrorCode.getMessage(param_value)
+        try:
+            recorded = self.updateDBinfo(cond, "meas_record", message)
+        except Exception:
+            self.logger.error("meas_record failed for pin=%s, isDone=%s (%s)",
+                              pin, param_value, message, exc_info=True)
+        else:
+            if recorded is False:
+                self.logger.error("meas_record rejected for pin=%s, isDone=%s (%s)",
+                                  pin, param_value, message)
+        return updated
 
     # 時間の記録をする
     # event_name: "meas_start", "meas_end", "mount_start", "mount_end", 
@@ -681,7 +694,6 @@ class ZooNavigator():
             error_value = 9999
 
         self.updateDBinfo(cond, "isDone", error_value)
-        self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_value))
         self.updateDBinfo(cond, "log_beam_dump", message)
 
         # job_name に応じて時刻を閉じる
@@ -868,12 +880,10 @@ class ZooNavigator():
                 message += "Check if 'puckid' matches in CSV file and SPACE server."
                 self.logger.error(message)
                 log_message = message
-                # isDoneにエラーコードを持たせている→meas_record
                 error_code = ErrorCode.SPACE_ACCIDENT
                 # update
                 # isDoneもZOODB用に入れておくことに
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.updateDBinfo(cond, "log_mount", log_message)
                 return
 
@@ -886,7 +896,6 @@ class ZooNavigator():
                 # update
                 # isDoneもZOODB用に入れておくことに
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.updateDBinfo(cond, "log_mount", log_message)
                 return
 
@@ -901,7 +910,6 @@ class ZooNavigator():
                 self.logger.info("SPACE output a warning message. Next sample")
                 self.updateTime(cond, "meas_end")
                 self.updateDBinfo(cond, "log_mount", message)
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.logger.info("Breaking the loop of %s-%02d" % (trayid, pinid))
                 return
             elif exception_message.rfind('-1005100002') != -1:
@@ -912,7 +920,6 @@ class ZooNavigator():
                 error_code = ErrorCode.SPACE_WARNING_LHEAD_PUSHED
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
                 self.updateDBinfo(cond, "log_mount", message)
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.updateTime(cond, "meas_end")
                 self.logger.info("SPACE output a warning message. Next sample")
                 self.logger.info("Breaking the loop of %s-%02d" % (trayid, pinid))
@@ -924,7 +931,6 @@ class ZooNavigator():
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
                 self.updateTime(cond, "meas_end")
                 self.updateDBinfo(cond, "log_mount", message)
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.zoo.skipSample()
                 self.logger.info("Go to the next sample...")
                 self.logger.info("SPACE output a warning message. Next sample")
@@ -938,7 +944,6 @@ class ZooNavigator():
                 self.zoo.skipSample()
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
                 self.updateDBinfo(cond, "log_mount", message)
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.updateTime(cond, "meas_end")
                 self.logger.info("SPACE output a warning message. Next sample")
                 self.logger.info("Breaking the loop of %s-%02d" % (trayid, pinid))
@@ -949,7 +954,6 @@ class ZooNavigator():
                 error_code = ErrorCode.SPACE_UNKNOWN_ACCIDENT
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
                 self.updateDBinfo(cond, "log_mount", message)
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.updateTime(cond, "meas_end")
                 sys.exit()
             return
@@ -1056,7 +1060,6 @@ class ZooNavigator():
             self.updateTime(cond, "cent_end")
             error_code = ErrorCode.CENTERING_FAILURE
             self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-            self.updateDBinfo(cond, "meas_record", error_code.getMessage(error_code.to_db_value()))
             # Disconnecting capture in this loop's 'capture' instance
             self.logger.info("close Capture instance")
             self.lm.closeCapture()
@@ -1149,7 +1152,6 @@ class ZooNavigator():
                 self.logger.error("Unknown mode: %s" % cond['mode'])
                 error_code = ErrorCode.UNKNOWN_MODE
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 self.updateTime(cond, "meas_end")
                 return
 
@@ -1275,7 +1277,6 @@ class ZooNavigator():
         except ZooMyException as tttt:
             error_code = ErrorCode.RASTER_SCAN_FAILURE_MEASUREMENT
             self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-            self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
             self.updateTime(cond, "raster_end")
             self.updateTime(cond, "meas_end")
             raise Exception("Raster scan by BSS failed.")
@@ -1328,10 +1329,9 @@ class ZooNavigator():
         except ZooMyException as tttt:
             logstring = tttt.args[0]
             self.logger.warning(f"Raster scan failed: {logstring}")
-            # isDone, meas_record にエラーコードを入れる
+            # isDone にエラーコードを記録する
             error_code = ErrorCode.RASTER_SCAN_FAILURE_ANALYSIS
             self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-            self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
             self.updateDBinfo(cond, "nds_multi", 0)
             # end_time も入れておく
             self.updateTime(cond, "raster_end")
@@ -1344,10 +1344,9 @@ class ZooNavigator():
         # No crystal was found
         if len(glist) == 0:
             self.logger.warning("Skipping this loop!!")
-            # isDone, meas_record にエラーコードを入れる
+            # isDone にエラーコードを記録する
             error_code = ErrorCode.RASTER_SCAN_NO_CRYSTAL
             self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-            self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
             self.updateDBinfo(cond, "nds_multi", 0)
             # end_time も入れておく
             self.updateTime(cond, "raster_end")
@@ -1553,10 +1552,9 @@ class ZooNavigator():
             if len(crystal_array) == 0:
                 self.logger.info("No crystals were found on this loop. Break a main loop.")
                 self.logger.info("Skipping this loop: diffraction based centering loop.")
-                # isDone, meas_record にエラーコードを入れる
+                # isDone にエラーコードを記録する
                 error_code = ErrorCode.DATA_COLLECTION_NO_CRYSTAL
                 self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-                self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                 # end_time
                 self.updateTime(cond, "raster_end")
                 self.updateTime(cond, "meas_end")
@@ -1652,10 +1650,9 @@ class ZooNavigator():
                     if vertical_index > n_try:
                         self.logger.info("Failed to find crystal in vertical scan.")
                         self.logger.info("Skipping this loop: diffraction based centering loop.")
-                        # isDone, meas_record にエラーコードを入れる
+                        # isDone にエラーコードを記録する
                         error_code = ErrorCode.DATA_COLLECTION_NO_CRYSTAL
                         self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-                        self.updateDBinfo(cond, "meas_record", ErrorCode.getMessage(error_code.to_db_value()))
                         # end_time
                         comment=f"Vertical scan failed after {n_try} trials..."
                         self.updateTime(cond, "raster_end")
@@ -1681,10 +1678,9 @@ class ZooNavigator():
         except ZooMyException as message:
             self.logger.info("Caught error: %s " % message)
             self.logger.info("Skipping this loop: diffraction based centering loop.")
-            # isDone, meas_record にエラーコードを入れる
+            # isDone にエラーコードを記録する
             error_code = ErrorCode.RASTER_SCAN_UNKNOWN_ERROR
             self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-            self.updateDBinfo(cond, "meas_record", error_code.to_db_value())
             # comment
             comment = f"Raster scan failed in inknown reasons: {message}"
             self.updateTime(cond, "raster_end")
@@ -1800,49 +1796,37 @@ class ZooNavigator():
         for dose, dist in dose_dist_list:
             self.logger.info(f"dose/dist for helical data collection: dose={dose}, dist={dist}")
         
-        n_crystals = 0
+        self.updateTime(cond, "ds_start")
         try:
-            self.updateTime(cond, "ds_start")
-            # Processing all found crystals for helical data collections
             n_crystals = hebi.mainLoop(raspath, scan_id, sphi, cond, precise_face_scan=False)
-            if n_crystals > 0:
+        except BeamDumpRecoveredException:
+            # processLoop がビームダンプ後の終了処理を行う。
+            raise
+        except Exception:
+            self.logger.error("ZooNavigator.collectHelical failed.", exc_info=True)
+            result = ErrorCode.DATA_COLLECTION_UNKNOWN_ERROR
+        else:
+            result = ErrorCode.SUCCESS if n_crystals > 0 else ErrorCode.DATA_COLLECTION_NO_CRYSTAL
+
+        # 測定後の記録エラーは測定エラーとして扱わない。
+        try:
+            if result == ErrorCode.SUCCESS:
                 self.updateDBinfo(cond, "nds_helical", n_crystals)
-                # Data proc
-                sample_name = cond['sample_name'] 
-                root_dir = cond['root_dir']
-                self.data_proc_file.write("%s/_kamoproc/%s/,%s,no\n" % (root_dir, prefix, sample_name))
+                self.data_proc_file.write("%s/_kamoproc/%s/,%s,no\n" % (
+                    cond["root_dir"], prefix, cond["sample_name"]))
                 self.data_proc_file.flush()
-                # Log file for time stamp
                 self.updateTime(cond, "ds_end")
                 self.logger.info("Helical data collection ended.")
-                # meas_end
                 self.updateDBinfo(cond, "isDS", 1)
-                self.updateDBinfo(cond,"isDone", 1)
-                self.updateTime(cond, "meas_end")
-            else:
+            elif result == ErrorCode.DATA_COLLECTION_NO_CRYSTAL:
                 self.logger.info("No crystals were found in HEBI.")
-                # isDone, meas_record にエラーコードを入れる
-                error_code = ErrorCode.DATA_COLLECTION_NO_CRYSTAL
-                self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-                self.updateDBinfo(cond, "meas_record", error_code.to_db_value())
-                self.updateTime(cond, "ds_end")
-                # meas_end
-                self.updateTime(cond, "meas_end")
-        # Unknown exception captured
-        except BeamDumpRecoveredException as e:
-            raise e
-        except Exception as e:
-            self.logger.info("ZooNavigator.collectHelical failed.")
-            # isDone, meas_record にエラーコードを入れる
-            error_code = ErrorCode.DATA_COLLECTION_UNKNOWN_ERROR
-            self.updateDBinfo(cond, "isDone", error_code.to_db_value()) 
-            self.updateDBinfo(cond, "meas_record", error_code.to_db_value())
-            # end_time
-            self.updateTime(cond, "ds_end")
-            # meas_end
-            self.updateTime(cond, "meas_end")
 
-        self.lm.closeCapture()
+            self.updateDBinfo(cond, "isDone", result.to_db_value())
+            if result != ErrorCode.SUCCESS:
+                self.updateTime(cond, "ds_end")
+            self.updateTime(cond, "meas_end")
+        finally:
+            self.lm.closeCapture()
         self.logger.info("Return to the main loop of 'process'")
 
     def collectMixed(self, trayid, pinid, prefix, cond, sphi):
@@ -1886,33 +1870,28 @@ class ZooNavigator():
         hito.setTimeLimit(15.0)
         try:
             n_datasets = hito.sokuteiSuru(raspath, cond, prefix)
-            # isDS = 1
+        except BeamDumpRecoveredException:
+            raise
+        except Exception:
+            self.logger.error("ZooNavigator.collectMixed failed.", exc_info=True)
+            try:
+                self.updateTime(cond, "ds_end")
+                self.updateDBinfo(cond, "isDone", ErrorCode.DATA_COLLECTION_UNKNOWN_ERROR.to_db_value())
+                self.updateTime(cond, "meas_end")
+            finally:
+                self.lm.closeCapture()
+            # 測定中の例外では停止を保ち、未取得のデータ数を参照しない。
+            raise
+
+        try:
             self.updateDBinfo(cond, "isDS", 1)
-            self.updateDBinfo(cond, "isDone", 1)
-        except BeamDumpRecoveredException as e:
-            raise e
-        except Exception as e:
-            self.logger.info(e.args[0])
-            message = f"Data collection failed in unknown reasons: {e.args[0]}"
-            self.updateTime(cond, "ds_end")
-            error_code = ErrorCode.DATA_COLLECTION_UNKNOWN_ERROR
-            self.updateDBinfo(cond, "isDone", error_code.to_db_value())
-
-        # Wrong information but update the zoo.db
-        # hitoから情報を得るか、あちらで登録することにする
-        self.updateDBinfo(cond, "nds_multi", n_datasets)
-        self.updateDBinfo(cond, "nds_helical", n_datasets)
-        self.updateDBinfo(cond, "nds_helpart", n_datasets)
-
-        # Ending procedure of 'mixed' mode.
-        self.lm.closeCapture()
-
-        # Log file for time stamp
+            self.updateDBinfo(cond, "isDone", ErrorCode.SUCCESS.to_db_value())
+            for field in ("nds_multi", "nds_helical", "nds_helpart"):
+                self.updateDBinfo(cond, field, n_datasets)
+        finally:
+            self.lm.closeCapture()
         self.updateTime(cond, "ds_end")
-        if n_datasets == 0:
-            self.updateTime(cond, "meas_end")
-        else:
-            self.updateTime(cond, "meas_end")
+        self.updateTime(cond, "meas_end")
         self.logger.info("mixed end")
 
     # 2020/06/02 Major revision in order to activate this function for BL45XU.
@@ -2012,10 +1991,7 @@ class ZooNavigator():
             n_crystals = len(glist)
             self.updateDBinfo(cond, "nds_multi", n_crystals)
             self.updateDBinfo(cond, "isDS", 1)
-            # error code
-            error_code = ErrorCode.SUCCESS
-            self.updateDBinfo(cond, "meas_record", error_code.to_db_value())
-            self.updateDBinfo(cond, "isDone", 1)
+            self.updateDBinfo(cond, "isDone", ErrorCode.SUCCESS.to_db_value())
             # end_time
             #self.updateTime(cond, "meas_end", comment="Measurement normally finished")
 
@@ -2023,9 +1999,8 @@ class ZooNavigator():
             self.logger.warning("Skipping this loop!!")
             # logging
             logstr = f"Raster scan failed during analysis: {tttt.args[0]}"
-            # isDone, meas_record にエラーコードを入れる
+            # isDone にエラーコードを記録する
             self.updateDBinfo(cond, "isDone", 4444)
-            self.updateDBinfo(cond, "meas_record", 4444)
             # end_time
             self.updateTime(cond, "raster_end")
             #self.updateTime(cond, "meas_end", comment="Raster scan failed during analysis")

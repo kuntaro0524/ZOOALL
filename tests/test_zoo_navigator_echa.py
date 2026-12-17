@@ -1,75 +1,29 @@
-# test_zoo_navigator_echa.py
+"""ECHA result and measurement flow checks without hardware or API access."""
 import sys
 import types
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import numpy  # Load once, outside the temporary sys.modules patch.
 import pytest
 
 
-def _install_stub_modules():
-    stub_names = [
-        "Zoo",
-        "AttFactor",
-        "LoopMeasurement",
-        "BeamsizeConfig",
-        "StopWatch",
-        "Device",
-        "HEBI",
-        "DumpRecover",
-        "AnaHeatmap",
-        "ESA",
-        "KUMA",
-        "CrystalList",
-        "MyDate",
-        "DiffscanMaster",
-        "cv2",
-        "html_log_maker",
-    ]
-    for name in stub_names:
-        if name not in sys.modules:
-            sys.modules[name] = types.ModuleType(name)
-
-    # html_log_maker.ZooHtmlLog
-    sys.modules["html_log_maker"].ZooHtmlLog = object
-
-    # Libs.BSSconfig
-    if "Libs" not in sys.modules:
-        sys.modules["Libs"] = types.ModuleType("Libs")
-    if "Libs.BSSconfig" not in sys.modules:
-        sys.modules["Libs.BSSconfig"] = types.ModuleType("Libs.BSSconfig")
-    setattr(sys.modules["Libs"], "BSSconfig", sys.modules["Libs.BSSconfig"])
-
-    # ZooMyException
-    if "ZooMyException" not in sys.modules:
-        exc_mod = types.ModuleType("ZooMyException")
-
-        class ZooMyException(Exception):
-            pass
-
-        exc_mod.ZooMyException = ZooMyException
-        sys.modules["ZooMyException"] = exc_mod
-
-    # ErrorCode
-    if "ErrorCode" not in sys.modules:
-        err_mod = types.ModuleType("ErrorCode")
-
-        class _ECItem:
-            def __init__(self, v):
-                self.v = v
-
-            def to_db_value(self):
-                return self.v
-
-        class ErrorCode:
-            UNKNOWN_MODE = _ECItem(8001)
-            SUCCESS = _ECItem(1)
-
-        err_mod.ErrorCode = ErrorCode
-        sys.modules["ErrorCode"] = err_mod
-
-
-_install_stub_modules()
-
-from ZooNavigator import ZooNavigator
-from ZooMyException import ZooMyException
+# Only replace device/processing dependencies during import. Use the real
+# ErrorCode and Libs.ZooConfig, and never leave a fake Libs or ESA installed.
+ROOT = Path(__file__).resolve().parents[1]
+STUBS = {
+    name: types.ModuleType(name)
+    for name in (
+        "Zoo", "AttFactor", "LoopMeasurement", "BeamsizeConfig", "StopWatch",
+        "Device", "HEBI", "DumpRecover", "AnaHeatmap", "ESA", "KUMA",
+        "CrystalList", "MyDate", "DiffscanMaster", "cv2", "html_log_maker",
+    )
+}
+STUBS["html_log_maker"].ZooHtmlLog = object
+with patch.object(sys, "path", [str(ROOT), str(ROOT / "Libs"), *sys.path]), \
+        patch.dict(sys.modules, STUBS):
+    sys.modules.pop("ZooNavigator", None)
+    from ZooNavigator import ZooNavigator, ZooMyException
 
 
 def _dummy_logger():
@@ -95,6 +49,7 @@ def test_updateDBinfo_echa_isDone_calls_setDone(zn):
     class DummyECHA:
         def setDone(self, p_index, zoo_samplepin_id, value):
             calls.append(("setDone", p_index, zoo_samplepin_id, value))
+            return True
 
         def postResult(self, zoo_samplepin_id, payload):
             calls.append(("postResult", zoo_samplepin_id, payload))
@@ -108,7 +63,40 @@ def test_updateDBinfo_echa_isDone_calls_setDone(zn):
 
     zn.updateDBinfo(cond, "isDone", 1)
 
-    assert calls == [("setDone", 17, 310, 1)]
+    assert calls == [
+        ("setDone", 17, 310, 1),
+        ("postResult", 310, {"data": [{"meas_record": "Success"}]}),
+    ]
+
+
+@pytest.mark.parametrize("done, accepted", [(1, False), (3002, False), (0, True)])
+def test_unconfirmed_or_reset_done_does_not_post_result(zn, done, accepted):
+    zn.echa_esa = Mock()
+    zn.echa_esa.setDone.return_value = accepted
+
+    zn.updateDBinfo({"p_index": 17, "zoo_samplepin_id": 310}, "isDone", done)
+
+    zn.echa_esa.setDone.assert_called_once_with(17, 310, done)
+    zn.echa_esa.postResult.assert_not_called()
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_beam_dump_records_message_once_only_after_done(zn, accepted):
+    zn.echa_esa = Mock()
+    zn.echa_esa.setDone.return_value = accepted
+    cond = {"p_index": 17, "zoo_samplepin_id": 310}
+
+    zn.recordBeamDumpFailure(cond, "raster_scan", "ready")
+
+    zn.echa_esa.setDone.assert_called_once_with(17, 310, 4001)
+    posts = [call.args for call in zn.echa_esa.postResult.call_args_list]
+    assert all(pin_id == 310 for pin_id, _ in posts)
+    rows = [row for _, payload in posts for row in payload["data"]]
+    messages = [row for row in rows if "meas_record" in row]
+    assert messages == ([{"meas_record": "Beam dump recovered"}] if accepted else [])
+    assert [list(row) for row in rows if "meas_record" not in row] == [
+        ["log_beam_dump"], ["t_raster_end"], ["t_meas_end"]
+    ]
 
 
 def test_updateDBinfo_echa_result_posts_json(zn):
@@ -117,6 +105,7 @@ def test_updateDBinfo_echa_result_posts_json(zn):
     class DummyECHA:
         def setDone(self, p_index, zoo_samplepin_id, value):
             calls.append(("setDone", p_index, zoo_samplepin_id, value))
+            return True
 
         def postResult(self, zoo_samplepin_id, payload):
             calls.append(("postResult", zoo_samplepin_id, payload))
@@ -249,8 +238,8 @@ def test_run_single_dc_loop_uses_dose_list_and_dist_fallback(zn):
         def doDataCollection(self, schedule):
             calls.append(schedule)
 
-        def waitTillReady(self):
-            pass
+        def getMeasurementStatus(self):
+            return "ready"
 
     zn.lm = DummyLM()
     zn.zoo = DummyZoo()
@@ -295,8 +284,8 @@ def test_run_single_dc_loop_uses_dist_list_when_present(zn):
         def doDataCollection(self, schedule):
             calls.append(schedule)
 
-        def waitTillReady(self):
-            pass
+        def getMeasurementStatus(self):
+            return "ready"
 
     zn.lm = DummyLM()
     zn.zoo = DummyZoo()
@@ -327,8 +316,8 @@ def test_run_single_dc_loop_uses_dist_list_when_present(zn):
 
 def test_goAroundECHA_fetches_pin_and_calls_processLoop(monkeypatch):
     # ECHA package stub
-    if "ECHA" not in sys.modules:
-        sys.modules["ECHA"] = types.ModuleType("ECHA")
+    package = types.ModuleType("ECHA")
+    monkeypatch.setitem(sys.modules, "ECHA", package)
 
     records = {
         "prep": 0,
@@ -370,7 +359,8 @@ def test_goAroundECHA_fetches_pin_and_calls_processLoop(monkeypatch):
 
     esa_mod = types.ModuleType("ECHA.ESAloaderAPI")
     esa_mod.ESAloaderAPI = DummyESAloaderAPI
-    sys.modules["ECHA.ESAloaderAPI"] = esa_mod
+    package.ESAloaderAPI = esa_mod
+    monkeypatch.setitem(sys.modules, "ECHA.ESAloaderAPI", esa_mod)
 
     class DummyContext:
         def set_zoo_exid(self, exid):
@@ -381,7 +371,8 @@ def test_goAroundECHA_fetches_pin_and_calls_processLoop(monkeypatch):
 
     zc_mod = types.ModuleType("ECHA.ZooContext")
     zc_mod.ZooContext = DummyContext
-    sys.modules["ECHA.ZooContext"] = zc_mod
+    package.ZooContext = zc_mod
+    monkeypatch.setitem(sys.modules, "ECHA.ZooContext", zc_mod)
 
     z = object.__new__(ZooNavigator)
     z.logger = _dummy_logger()
@@ -420,3 +411,19 @@ def test_goAroundECHA_fetches_pin_and_calls_processLoop(monkeypatch):
     assert cond["zoo_samplepin_id"] == 310
     assert cond["mode"] == "single"
     assert got == 1
+
+
+@pytest.mark.parametrize("done", [1, 3002, 4001])
+@pytest.mark.parametrize("failure", ["rejection", "timeout"])
+def test_text_failure_never_rewrites_accepted_code(zn, done, failure):
+    zn.logger = Mock()
+    zn.echa_esa = Mock()
+    zn.echa_esa.setDone.return_value = True
+    if failure == "timeout":
+        zn.echa_esa.postResult.side_effect = TimeoutError("lost response")
+    else:
+        zn.echa_esa.postResult.return_value = False
+    assert zn.updateDBinfo({"p_index": 17, "zoo_samplepin_id": 310}, "isDone", done)
+    zn.echa_esa.setDone.assert_called_once_with(17, 310, done)
+    zn.echa_esa.postResult.assert_called_once()
+    zn.logger.error.assert_called_once()
