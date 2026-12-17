@@ -1,5 +1,6 @@
 import sys
 import types
+from unittest.mock import patch
 import pytest
 from UserESA import DoseDistanceHandler
 import logging
@@ -24,63 +25,21 @@ def _install_stub_modules():
         "html_log_maker",
     ]
     for name in stub_names:
-        if name not in sys.modules:
-            sys.modules[name] = types.ModuleType(name)
+        sys.modules[name] = types.ModuleType(name)
 
     sys.modules["html_log_maker"].ZooHtmlLog = object
 
-    if "Libs" not in sys.modules:
-        sys.modules["Libs"] = types.ModuleType("Libs")
-    if "Libs.BSSconfig" not in sys.modules:
-        sys.modules["Libs.BSSconfig"] = types.ModuleType("Libs.BSSconfig")
-    setattr(sys.modules["Libs"], "BSSconfig", sys.modules["Libs.BSSconfig"])
 
-    if "ZooMyException" not in sys.modules:
-        exc_mod = types.ModuleType("ZooMyException")
-
-        class ZooMyException(Exception):
-            pass
-
-        exc_mod.ZooMyException = ZooMyException
-        sys.modules["ZooMyException"] = exc_mod
-
-    if "ErrorCode" not in sys.modules:
-        err_mod = types.ModuleType("ErrorCode")
-
-        class _ECItem:
-            def __init__(self, v):
-                self.v = v
-
-            def to_db_value(self):
-                return self.v
-
-        class ErrorCode:
-            SUCCESS = _ECItem(1)
-            UNKNOWN_MODE = _ECItem(8001)
-            CENTERING_FAILURE = _ECItem(1001)
-            RASTER_SCAN_FAILURE_MEASUREMENT = _ECItem(2001)
-            RASTER_SCAN_FAILURE_ANALYSIS = _ECItem(2002)
-            RASTER_SCAN_NO_CRYSTAL = _ECItem(2003)
-            RASTER_SCAN_UNKNOWN_ERROR = _ECItem(2004)
-            DATA_COLLECTION_UNKNOWN_ERROR = _ECItem(3003)
-            DATA_COLLECTION_NO_CRYSTAL = _ECItem(3002)
-            SPACE_ACCIDENT = _ECItem(9999)
-            SPACE_WARNING_LHEAD_PUSHED = _ECItem(9002)
-            SPACE_WARNING_SUSPECTED = _ECItem(9001)
-            SPACE_WARNING_ROTATE_TOO_MUCH = _ECItem(9003)
-            SPACE_UNKNOWN_ACCIDENT = _ECItem(9998)
-
-        err_mod.ErrorCode = ErrorCode
-        sys.modules["ErrorCode"] = err_mod
-
-
-_install_stub_modules()
-
-from ZooMyException import ZooMyException
-import HEBI as hebi_module
-import ZooNavigator as zn_module
-from HEBI import HEBI
-from ZooNavigator import ZooNavigator
+# Use the real status codes and keep the hardware stubs local to this import.
+with patch.dict(sys.modules):
+    _install_stub_modules()
+    sys.modules.pop("ZooNavigator", None)
+    sys.modules.pop("HEBI", None)
+    from ZooMyException import ZooMyException
+    import HEBI as hebi_module
+    import ZooNavigator as zn_module
+    from HEBI import HEBI
+    from ZooNavigator import ZooNavigator
 
 
 def _dummy_logger():
@@ -101,6 +60,9 @@ class DummyZoo:
 
     def waitTillReady(self):
         self.records["wait"].append("ready")
+
+    def getMeasurementStatus(self):
+        return "ready"
 
     def doRaster(self, schedule):
         self.records["raster"].append(schedule)
@@ -145,7 +107,7 @@ class DummyLoopMeasurement:
     def __init__(self, blf=None, root_dir=".", prefix="pin"):
         import os
         self.prefix = prefix
-        self.raster_dir = "/tmp/raster"
+        self.raster_dir = os.path.abspath("raster")
         os.makedirs(self.raster_dir, exist_ok=True)
         self.raster_start_phi = 0.0
 
@@ -285,7 +247,7 @@ class DummyBLFactory:
 
 def _base_cond(mode="single", dose_list="", dist_list=""):
     return {
-        "root_dir": "/tmp/zoo_test",
+        "root_dir": ".",
         "o_index": 0,
         "p_index": 0,
         "zoo_samplepin_id": 310,
@@ -328,7 +290,9 @@ def _base_cond(mode="single", dose_list="", dist_list=""):
 
 
 @pytest.fixture
-def patch_common(monkeypatch):
+def patch_common(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(zn_module, "LoopMeasurement", types.SimpleNamespace(LoopMeasurement=DummyLoopMeasurement))
     monkeypatch.setattr(zn_module, "AnaHeatmap", types.SimpleNamespace(AnaHeatmap=DummyAnaHeatmap))
     monkeypatch.setattr(zn_module, "CrystalList", types.SimpleNamespace(CrystalList=DummyCrystalListForSingle))
@@ -401,10 +365,14 @@ def _make_znav(records):
     z.rwidth = 100.0
     z.center_xyz = (0.0, 0.0, 0.0)
 
+    def set_done(p_index, zoo_samplepin_id, value):
+        records["done"].append((p_index, zoo_samplepin_id, value))
+        return True
+
     z.echa_esa = types.SimpleNamespace(
         isSkipped=lambda zoo_samplepin_id: False,
         postResult=lambda zoo_samplepin_id, payload: records["post"].append((zoo_samplepin_id, payload)),
-        setDone=lambda p_index, zoo_samplepin_id, value: records["done"].append((p_index, zoo_samplepin_id, value)),
+        setDone=set_done,
     )
     return z
 
@@ -508,6 +476,7 @@ def test_processLoop_smoke_single_echa_path(patch_common):
 
     # 完了更新
     assert records["done"][-1] == (0, 310, 1)
+    assert posted_keys.count("meas_record") == 1
 
 def test_helical_failure_sets_error(patch_common, monkeypatch):
     records = {
@@ -549,7 +518,7 @@ def test_helical_failure_sets_error(patch_common, monkeypatch):
         for row in payload.get("data", []):
             posted_keys.extend(row.keys())
 
-    assert "meas_record" in posted_keys
+    assert posted_keys.count("meas_record") == 1
     assert "t_ds_end" in posted_keys
     assert "t_meas_end" in posted_keys
 

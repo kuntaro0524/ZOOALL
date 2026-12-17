@@ -4,14 +4,16 @@ import logging
 import sqlite3
 import sys
 from pathlib import Path
+from types import ModuleType
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "Libs"))
-sys.path.insert(0, str(ROOT))
-
-from ESA import ESA
-from ZooNavigator import ZooNavigator
+with patch.object(sys, "path", [str(ROOT), str(ROOT / "Libs"), *sys.path]):
+    from ESA import ESA
+    # SQLite tests do not process images or initialize the beamline.
+    with patch.dict(sys.modules, {"cv2": ModuleType("cv2")}):
+        from ZooNavigator import ZooNavigator
 
 
 def columns(db_path):
@@ -93,6 +95,7 @@ def test_echa_receives_numeric_done_and_text_record():
 
         def setDone(self, *args):
             self.done.append(args)
+            return True
 
         def postResult(self, *args):
             self.results.append(args)
@@ -122,3 +125,20 @@ def test_failed_done_update_does_not_write_meas_record():
     navigator.updateDBinfo({"o_index": 3}, "isDone", 3002)
 
     assert navigator.esa.calls == [(3, "isDone", 3002)]
+
+
+def test_beam_dump_does_not_repeat_a_failed_or_successful_sqlite_update():
+    navigator = object.__new__(ZooNavigator)
+    navigator.isECHA = False
+    navigator.logger = Mock()
+    for accepted in (False, True):
+        navigator.esa = Mock()
+        navigator.esa.updateValueAt.return_value = accepted
+        navigator.recordBeamDumpFailure({"o_index": 7}, "raster_scan", "ready")
+
+        writes = [call.args for call in navigator.esa.updateValueAt.call_args_list]
+        assert writes[0] == (7, "isDone", 4001)
+        assert [w for w in writes if w[1] == "meas_record"] == (
+            [(7, "meas_record", "Beam dump recovered")] if accepted else []
+        )
+        assert writes[-1][1] == "log_beam_dump"
