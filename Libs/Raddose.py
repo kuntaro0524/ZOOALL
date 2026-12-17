@@ -52,22 +52,29 @@ IMAGE 1
 EOF
 		""" % (self.logfile, self.energy, vbeam_mm, hbeam_mm, self.phosec, self.exptime)
 
-        elif self.sample == "lys":
+        elif self.sample in ("lys", "zoo"):
+            # ZOO-012 標準表は一般のタンパク質結晶の平均溶媒率を使う。
+            # 分子数とタンパク質部分の体積を保ち、仮想格子の c 軸を調整する。
+            lys_solvent = 0.38
+            solvent = 0.51 if self.sample == "zoo" else lys_solvent
+            cell_c = 36.0 * (1.0 - lys_solvent) / (1.0 - solvent)
             sample_str = """#!/bin/csh
 raddose << EOF > %s
 ENERGY %12.5f
-CELL 78 78 36 90 90 90"
+CELL 78 78 %.6f 90 90 90
 NRES 129
 NMON 8
-SOLVENT 0.38
+PATM S 10
+SOLVENT %.2f
 CRYST 0.5 0.5 0.05
 BEAM  %8.4f %8.4f
 PHOSEC %8.1e
 EXPO %8.2f
 IMAGE 1
 SATM Na %5.1f CL %5.1f
-EOF 
-		""" % (self.logfile, self.energy, vbeam_mm, hbeam_mm, self.phosec, self.exptime, self.con, self.con)
+EOF
+""" % (self.logfile, self.energy, cell_c, solvent, vbeam_mm, hbeam_mm,
+       self.phosec, self.exptime, self.con, self.con)
         # print vbeam_mm,hbeam_mm
         comf = open(self.comfile, "w")
         comf.write("%s" % sample_str)

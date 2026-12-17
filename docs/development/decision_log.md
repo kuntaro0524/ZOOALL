@@ -177,3 +177,91 @@ repository、branch、HEAD、次の一手を一意に探せない。zoo-hubのwo
 
 **影響:** 既存のIssue中心の記述はhistorical decisionとして残す。新しい作業は、可能な限り
 zoo-hubでwork-itemを作成してから開始する。既存handoverは削除せず、work-itemから参照する。
+
+## 2026-12-17　ZOO-012 標準線量表に硫黄と平均溶媒率を反映する
+
+`Libs/en_dose.csv` を、試料組成が未知の場合に使う標準モデルで計算する。
+`KUMA.py` は `[files] dose_csv` が指す表を3次補間する。係数の単位は MGy/(photons/µm²)。
+目標線量をこの係数で割ると許容光子密度になる。実際の参照先は配備先ごとに確認する。
+
+### 標準モデルと適用範囲
+
+- 旧表はリゾチームの入力から硫黄を省いた条件で全88点が再現された。硫黄を単量体あたり10個とする。単位格子では8分子で80個。
+- `Libs/Raddose.py` の `sample="lys"` は個別のリゾチームモデルで溶媒率38%を維持する。
+  標準表には `sample="zoo"` を使い、[Wlodawer らが報告したタンパク質結晶の平均溶媒率51%](https://febs.onlinelibrary.wiley.com/doi/10.1111/j.1742-4658.2007.06178.x) を採用する。
+  S の含有率と NaCl 1.5 M は従来のリゾチームを想定した条件で、母集団の平均値を使うのは溶媒率のみ。
+- 標準モデルは仮想格子。タンパク質部分の体積を保つため、a、b は各78 Å、角度は各90°のまま、
+  c を 36 × (1 − 0.38) / (1 − 0.51) = 45.551020 Å とする。
+  実測したリゾチーム結晶の格子定数とは区別する。
+
+1 Å、目標10 MGyで許容光子密度は旧表の約2.34×10¹⁰から約1.83×10¹⁰ photons/µm²に下がる。
+試料の推定吸収線量は、この光子密度と試料固有の線量係数の積になる。
+たとえば300残基、S 11個、溶媒率51%で NaCl 1.5 M なら約9.46 MGy、3 M なら約11.93 MGyとなる。
+高塩濃度、高溶媒率、金属や Se 等を含む試料、特に吸収端付近では組成とエネルギーを個別に評価する。
+標準表は全試料で目標線量以下になることを保証しない。
+
+### RADDOSE 2 による再現
+
+[旧版の入力形式](https://raddo.se/legacy/) を使う。検証した Linux x86-64 版の SHA-256 は
+`b6201bd9048e988c9dd1f49500c628fe2eba76580f5858b05eedfcf872ae72a2`。
+実行ファイル、依存ライブラリ、第三者のソースは収録しない。
+1 µm 角の一様ビームで 1 photon/s を1秒間照射する。1画像の線量を Gy から MGy に変換すると、
+1 photon/µm² あたりの係数になる。結晶寸法とビーム寸法の入力単位は mm、Na と Cl の濃度は各1500 mmol/L。
+
+```text
+ENERGY 12.39840
+CELL 78 78 45.551020 90 90 90
+NRES 129
+NMON 8
+PATM S 10
+SOLVENT 0.51
+CRYST 0.5 0.5 0.05
+BEAM 0.0010 0.0010
+PHOSEC 1.0e+00
+EXPO 1.00
+IMAGE 1
+SATM Na 1500.0 CL 1500.0
+```
+
+上の1 Åでの直接計算は 5.47×10⁻¹⁰。表は 6.0〜49.5 keV を 0.5 keV 刻みで作り、1 Åでの補間値は約5.465×10⁻¹⁰となる。
+次の例では、実行できる RADDOSE 2 の絶対パスを環境変数 `RADDOSE2` に設定してから、計算用端末のリポジトリ直下で実行する。
+一時ディレクトリ内の入力だけを使用し、既存の表、共有ログ、装置設定には書き込まない。
+
+```bash
+out=$(mktemp)
+python3 - > "$out" <<'PY'
+import csv, io, os, re, subprocess, sys, tempfile
+from pathlib import Path
+from Libs.Raddose import Raddose
+
+data = io.StringIO(newline="")
+writer = csv.writer(data)
+writer.writerow(["energy", "dose_mgy_per_photon_density"])
+with tempfile.TemporaryDirectory() as tmp:
+    rad = Raddose()
+    rad.common_dir = tmp
+    rad.sample = "zoo"
+    rad.setBeamsize(1.0, 1.0)
+    rad.setPhosec(1.0)
+    rad.setExpTime(1.0)
+    rad.setSalCon(1500.0)
+    for i in range(88):
+        rad.energy = 6 + i / 2
+        rad.writeCom()
+        lines = Path(rad.comfile).read_text().splitlines()
+        inp = "\n".join(lines[2:lines.index("EOF")]) + "\n"
+        log = subprocess.check_output(
+            [os.environ["RADDOSE2"]], input=inp.encode(), timeout=10
+        ).decode("latin-1")
+        m = re.search(r"Absorbed dose per image \(Gy\)\s+(\S+)", log)
+        if "RADDOSE - version 2" not in log or "Unknown keyword" in log or not m:
+            raise ValueError(rad.energy)
+        writer.writerow([f"{rad.energy:g}", f"{float(m[1]) / 1e6:.2E}"])
+sys.stdout.buffer.write(data.getvalue().encode("ascii"))
+PY
+cmp "$out" Libs/en_dose.csv
+```
+
+オフラインの回帰試験は `python -B -m pytest -q -p no:cacheprovider tests/test_kuma_dose.py`。
+切り戻す場合は変更前の `543d641` の表と入力を一緒に復元して参照先を確認し、未実行分の条件を再計算する。
+計算済みの測定条件や既に照射した線量は表の変更で戻らない。

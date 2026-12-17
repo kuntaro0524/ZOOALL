@@ -1,7 +1,10 @@
+import csv
 import os
 import math
 import tempfile
 import textwrap
+from pathlib import Path
+
 import pytest
 
 from KUMA import KUMA
@@ -34,6 +37,45 @@ def kuma_env(monkeypatch, tmp_path):
 
     monkeypatch.setenv("ZOOCONFIGPATH", str(config_dir))
     return KUMA()
+
+
+@pytest.mark.parametrize("sample, solvent", [("lys", 0.38), ("zoo", 0.51)])
+def test_raddose_sulfur_and_solvent(tmp_path, sample, solvent):
+    from Libs.Raddose import Raddose
+
+    rad = Raddose()
+    rad.common_dir = str(tmp_path)
+    rad.sample = sample
+    rad.writeCom()  # 入力を書くだけ。csh や RADDOSE は実行しない。
+    lines = Path(rad.comfile).read_text().splitlines()
+    assert "NRES 129" in lines
+    assert "NMON 8" in lines
+    assert [line for line in lines if line.startswith("PATM")] == ["PATM S 10"]
+    assert f"SOLVENT {solvent:.2f}" in lines
+    assert "SATM Na 1500.0 CL 1500.0" in lines
+    cell = next(line for line in lines if line.startswith("CELL "))
+    a, b, c, alpha, beta, gamma = map(float, cell.split()[1:])
+    assert (alpha, beta, gamma) == (90, 90, 90)
+    assert math.isclose(a * b * c * (1 - solvent), 78 * 78 * 36 * 0.62, rel_tol=1e-7)
+
+
+def test_standard_zoo_dose_table(kuma_env):
+    table = Path(__file__).resolve().parents[1] / "Libs" / "en_dose.csv"
+    kuma_env.dose_limit_file = str(table)
+    with table.open(newline="") as fp:
+        reader = csv.reader(fp)
+        assert next(reader) == ["energy", "dose_mgy_per_photon_density"]
+        rows = [(float(e), float(k)) for e, k in reader]
+    assert [e for e, _ in rows] == [6 + i / 2 for i in range(88)]
+    coeffs = [k for _, k in rows]
+    assert all(a > b > 0 for a, b in zip(coeffs, coeffs[1:]))
+    for energy, expected in [(6, 2.30e-9), (12.5, 5.37e-10), (49.5, 2.62e-11)]:
+        assert math.isclose(kuma_env.getDoseCoeffPerPhoton(energy), expected)
+
+    # 1 Å は表の格子点の間。RADDOSE 2 の直接計算値と補間値を比較する。
+    coeff, limit = kuma_env.getDoseLimitParams(10.0, 12.3984)
+    assert math.isclose(coeff, 5.47e-10, rel_tol=0.003)
+    assert math.isclose(limit, 1.830e10, rel_tol=0.003)
 
 
 def test_getDose_monotonic_with_flux(kuma_env):
