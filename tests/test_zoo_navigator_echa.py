@@ -411,3 +411,19 @@ def test_goAroundECHA_fetches_pin_and_calls_processLoop(monkeypatch):
     assert cond["zoo_samplepin_id"] == 310
     assert cond["mode"] == "single"
     assert got == 1
+
+
+@pytest.mark.parametrize("done", [1, 3002, 4001])
+@pytest.mark.parametrize("failure", ["rejection", "timeout"])
+def test_text_failure_never_rewrites_accepted_code(zn, done, failure):
+    zn.logger = Mock()
+    zn.echa_esa = Mock()
+    zn.echa_esa.setDone.return_value = True
+    if failure == "timeout":
+        zn.echa_esa.postResult.side_effect = TimeoutError("lost response")
+    else:
+        zn.echa_esa.postResult.return_value = False
+    assert zn.updateDBinfo({"p_index": 17, "zoo_samplepin_id": 310}, "isDone", done)
+    zn.echa_esa.setDone.assert_called_once_with(17, 310, done)
+    zn.echa_esa.postResult.assert_called_once()
+    zn.logger.error.assert_called_once()

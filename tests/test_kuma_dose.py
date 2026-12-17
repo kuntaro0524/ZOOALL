@@ -116,6 +116,10 @@ def test_kuma_helical_consistency(kuma_env):
 
     assert exp_time > 0
     assert trans > 0
+    assert kuma.getDose(
+        cond["ds_hbeam"], cond["ds_vbeam"], flux * trans, cond["wavelength"], exp_time
+    ) > 0
+
 
 def test_convDoseToExptimeLimit_roundtrip(kuma_env):
     kuma = kuma_env
@@ -136,15 +140,13 @@ def test_convDoseToExptimeLimit_roundtrip(kuma_env):
 
 import numpy as np
 
-def test_getDose_matches_definition():
+def test_getDose_matches_definition(kuma_env):
     """
     dose = flux_density * exposure_time * dose_coeff
     が成立しているか確認
     """
 
-    from KUMA import KUMA
-
-    kuma = KUMA()
+    kuma = kuma_env
 
     # テスト条件（適当だが現実的な値）
     beam_h = 10.0  # um
@@ -165,9 +167,8 @@ def test_getDose_matches_definition():
     assert np.isclose(dose, expected, rtol=1e-6), \
         f"dose mismatch: got={dose}, expected={expected}"
 
-def test_getDose_linear_with_time():
-    from KUMA import KUMA
-    kuma = KUMA()
+def test_getDose_linear_with_time(kuma_env):
+    kuma = kuma_env
 
     beam_h = 10
     beam_v = 10
@@ -181,9 +182,8 @@ def test_getDose_linear_with_time():
     assert abs(d2 - 2*d1) / d1 < 1e-6
 
 
-def test_getDose_inverse_with_area():
-    from KUMA import KUMA
-    kuma = KUMA()
+def test_getDose_inverse_with_area(kuma_env):
+    kuma = kuma_env
 
     flux = 1e12
     energy = 12.3984

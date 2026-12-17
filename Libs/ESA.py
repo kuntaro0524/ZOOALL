@@ -163,18 +163,17 @@ class ESA:
             self.logger.debug("updating...")
             con = sqlite3.connect(self.dbname)
             cur = con.cursor()
-            if paramname == "meas_record":
-                columns = {row[1] for row in cur.execute("PRAGMA table_info(ESA)")}
-                if "meas_record" not in columns:
-                    cur.execute("ALTER TABLE ESA ADD COLUMN meas_record TEXT DEFAULT ''")
-                    self.logger.info("Added meas_record column to existing ESA table")
-                    columns.add("meas_record")
-            else:
-                columns = {row[1] for row in cur.execute("PRAGMA table_info(ESA)")}
+            columns = {row[1] for row in cur.execute("PRAGMA table_info(ESA)")}
+            if paramname == "meas_record" and paramname not in columns:
+                cur.execute("ALTER TABLE ESA ADD COLUMN meas_record TEXT DEFAULT ''")
+                self.logger.info("Added meas_record column to existing ESA table")
+                columns.add(paramname)
             if paramname not in columns:
                 raise ValueError(f"Unknown ESA column: {paramname}")
             self.logger.info("Updating ESA %s at o_index=%d", paramname, o_index)
             cur.execute(f"UPDATE ESA SET {paramname} = ? WHERE o_index = ?", (value, o_index))
+            if cur.rowcount != 1:
+                raise ValueError(f"Expected one ESA row for o_index={o_index}, got {cur.rowcount}")
             con.commit()
         except Exception:
             if con is not None:

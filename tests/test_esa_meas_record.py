@@ -1,11 +1,14 @@
 """SQLite integration checks for the ESA result record."""
 
 import logging
+import runpy
 import sqlite3
 import sys
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import Mock, patch
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,7 +125,9 @@ def test_failed_done_update_does_not_write_meas_record():
     navigator = object.__new__(ZooNavigator)
     navigator.isECHA = False
     navigator.esa = FailingESA()
-    navigator.updateDBinfo({"o_index": 3}, "isDone", 3002)
+    navigator.logger = Mock()
+    assert navigator.updateDBinfo({"o_index": 3}, "isDone", 3002) is False
+    navigator.logger.error.assert_called_once()
 
     assert navigator.esa.calls == [(3, "isDone", 3002)]
 
@@ -142,3 +147,59 @@ def test_beam_dump_does_not_repeat_a_failed_or_successful_sqlite_update():
             [(7, "meas_record", "Beam dump recovered")] if accepted else []
         )
         assert writes[-1][1] == "log_beam_dump"
+
+
+@pytest.mark.parametrize("script, before, after", [
+    ("mod_db.py", "15", ("helical", "15")),
+    ("mod_mode_wedge_ncrystals.py", "15", ("helical", "15")),
+    ("mod_db_puckID.py", "15", ("single", "015")),
+    ("mod_puckid.py", "A-01", ("single", "A01")),
+])
+def test_db_tools_store_plain_strings(tmp_path, monkeypatch, script, before, after):
+    db = tmp_path / "tools.db"
+    with sqlite3.connect(db) as con:
+        con.execute("""CREATE TABLE ESA(
+            o_index INT, mode TEXT, puckid TEXT, pinid INT, isDone INT, isMount INT,
+            ds_vbeam REAL, ds_hbeam REAL, hebi_att REAL, total_osc REAL, maxhits INT,
+            raster_vbeam REAL, raster_hbeam REAL)""")
+        con.execute("INSERT INTO ESA VALUES (0, 'single', ?, 1, 0, 0, 1, 1, 0, 90, 1, 1, 1)", (before,))
+
+    monkeypatch.setenv("ZOOCONFIGPATH", str(tmp_path))
+    monkeypatch.syspath_prepend(str(ROOT / "Libs"))
+    monkeypatch.setattr(sys, "argv", [script, str(db)])
+    runpy.run_path(str(ROOT / "Libs" / script), run_name="__main__")
+    with sqlite3.connect(db) as con:
+        assert con.execute("SELECT mode, puckid FROM ESA").fetchone() == after
+
+
+def test_update_requires_one_matching_row(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZOOCONFIGPATH", str(tmp_path))
+    db = tmp_path / "invalid-index.db"
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE ESA(o_index INT, isDone INT)")
+        con.executemany("INSERT INTO ESA VALUES (?, 0)", [(0,), (0,)])
+    esa = ESA(str(db))
+    for index in (9, 0):
+        assert esa.updateValueAt(index, "isDone", 1) is False
+    with sqlite3.connect(db) as con:
+        assert con.execute("SELECT isDone FROM ESA").fetchall() == [(0,), (0,)]
+
+
+def test_failed_description_keeps_saved_code(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("ZOOCONFIGPATH", str(tmp_path))
+    db = tmp_path / "rejected-description.db"
+    with sqlite3.connect(db) as con:
+        con.execute("CREATE TABLE ESA(o_index INT, isDone INT, meas_record TEXT)")
+        con.execute("INSERT INTO ESA VALUES (0, 0, '')")
+        con.execute("""CREATE TRIGGER reject_text BEFORE UPDATE OF meas_record ON ESA
+                     BEGIN SELECT RAISE(ABORT, 'description rejected'); END;""")
+    nav = object.__new__(ZooNavigator)
+    nav.logger = logging.getLogger("ZOO")
+    nav.isECHA = False
+    nav.esa = ESA(str(db))
+
+    assert nav.updateDBinfo({"o_index": 0}, "isDone", 1)
+    with sqlite3.connect(db) as con:
+        assert con.execute("SELECT isDone, meas_record FROM ESA").fetchone() == (1, "")
+    assert "description rejected" in caplog.text
+    assert "isDone=1" in caplog.text

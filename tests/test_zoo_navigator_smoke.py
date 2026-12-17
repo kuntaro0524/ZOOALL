@@ -1,6 +1,6 @@
 import sys
 import types
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import pytest
 from UserESA import DoseDistanceHandler
 import logging
@@ -522,39 +522,89 @@ def test_helical_failure_sets_error(patch_common, monkeypatch):
     assert "t_ds_end" in posted_keys
     assert "t_meas_end" in posted_keys
 
-def test_pad_lists_by_policy_truncate_dist_list():
-    h = DoseDistanceHandler(logger=logging.getLogger("test"))
-    dose, dist = h._pad_lists_by_policy([0.1, 1.0], [300.0, 200.0, 150.0])
-    assert dose == [0.1, 1.0]
-    assert dist == [300.0, 200.0]
 
-def test_pad_lists_by_policy_short_dist_list_raises():
-    h = DoseDistanceHandler(logger=logging.getLogger("test"))
-    with pytest.raises(ValueError):
-        h._pad_lists_by_policy([0.1, 1.0, 1.0], [300.0, 200.0])
+@pytest.mark.parametrize("mode", ["helical", "mixed"])
+@pytest.mark.parametrize("failure", ["meas_record", "t_meas_end", "collection", "setDone"])
+def test_collection_and_reporting_failures_are_separate(patch_common, monkeypatch, mode, failure):
+    records = {"raster": [], "wait": [], "done": []}
+    z = _make_znav(records)
+    z.logger = Mock()
+    z.lm.closeCapture = Mock()
+    collector = Mock()
+    collector.getDoseDistList.return_value = []
+    if mode == "helical":
+        monkeypatch.setattr(hebi_module, "HEBI", Mock(return_value=collector))
+        collect, run = z.collectHelical, collector.mainLoop
+    else:
+        monkeypatch.setattr(zn_module.DiffscanMaster, "HITO", Mock(return_value=collector), raising=False)
+        collect, run = z.collectMixed, collector.sokuteiSuru
+    run.return_value = 1
+    if failure == "collection":
+        run.side_effect = RuntimeError("no data")
+    rows = []
 
-def test_kuma_helical_consistency(kuma_env):
-    kuma = kuma_env
+    def post(pin, payload):
+        row, = payload["data"]
+        rows.append(row)
+        if failure in row:
+            raise RuntimeError("post rejected")
+        return True
 
-    cond = {
-        "dose_ds": 10.0,
-        "ds_hbeam": 10.0,
-        "ds_vbeam": 10.0,
-        "wavelength": 1.0,
-        "total_osc": 360.0,
-    }
+    z.echa_esa.postResult = post
+    if failure == "setDone":
+        z.echa_esa.setDone = Mock(side_effect=TimeoutError("lost response"))
+    args = ("CPS4474", 7, "CPS4474-07", _base_cond(mode=mode), 0.0)
+    if failure == "setDone":
+        with pytest.raises(TimeoutError, match="lost response"):
+            collect(*args)
+        z.echa_esa.setDone.assert_called_once_with(0, 310, 1)
+        assert not any("meas_record" in row for row in rows)
+        run.assert_called_once()
+        z.lm.closeCapture.assert_called_once()
+        return
+    if failure == "collection" and mode == "mixed":
+        with pytest.raises(RuntimeError, match="no data"):
+            collect(*args)
+    elif failure == "t_meas_end":
+        with pytest.raises(RuntimeError, match="post rejected"):
+            collect(*args)
+    else:
+        collect(*args)
 
-    flux = 1e12
-    dist_vec = 0.1  # mm
+    code = 3003 if failure == "collection" else 1
+    assert records["done"] == [(0, 310, code)]
+    assert [r["meas_record"] for r in rows if "meas_record" in r] == [
+        "Unknown error occurred during data collection" if code == 3003 else "Success"
+    ]
+    assert sum("t_meas_end" in r for r in rows) == 1
+    if failure == "meas_record":
+        z.logger.error.assert_called()
+    run.assert_called_once()
+    z.lm.closeCapture.assert_called_once()
 
-    exp_time, trans = kuma.getBestCondsHelical(cond, flux, dist_vec)
 
-    dose = kuma.getDose(
-        cond["ds_hbeam"],
-        cond["ds_vbeam"],
-        flux * trans,
-        12.0,
-        exp_time
-    )
+def test_helical_no_crystal_preserves_code_when_message_is_rejected(patch_common, monkeypatch):
+    records = {"raster": [], "wait": [], "done": []}
+    z = _make_znav(records)
+    z.lm.closeCapture = Mock()
+    monkeypatch.setattr(hebi_module.HEBI, "mainLoop", Mock(return_value=0))
+    messages = []
 
-    assert dose > 0
+    def post(pin, payload):
+        row, = payload["data"]
+        if "meas_record" in row:
+            messages.append(row["meas_record"])
+            raise RuntimeError("post rejected")
+
+    z.echa_esa.postResult = post
+    z.collectHelical("CPS4474", 7, "CPS4474-07", _base_cond(mode="helical"), 0.0)
+    assert records["done"] == [(0, 310, 3002)]
+    assert messages == ["No crystal found for data collection"]
+    z.lm.closeCapture.assert_called_once()
+
+
+@pytest.mark.parametrize("distances", ["300,200,150", "300"])
+def test_rejects_mismatched_dose_and_distance_lists(distances):
+    handler = DoseDistanceHandler(logger=logging.getLogger("test"))
+    with pytest.raises(ValueError, match="must have the same length"):
+        handler.validate_dose_dist({"mode": "helical", "dose_list": "0.1,1.0", "dist_list": distances})
